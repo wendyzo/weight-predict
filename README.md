@@ -1,25 +1,70 @@
 # weight-predict
 
-A pure algorithm library for weight-trend prediction. **This repo never
-runs, holds no data, and produces no output of its own.** It has no
-`.github/workflows`, no scheduled jobs, no CI, and no committed output
-file — the only thing here is importable Python logic.
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](requirements.txt)
+[![No I/O](https://img.shields.io/badge/side--effects-none-brightgreen.svg)](#design-principles)
 
-It's meant to be imported (cloned or installed as a dependency) by a
-separate, private repository that owns the actual weight log — e.g. a
-`weight-data` repo with its own `raw/weight_log.csv`. That private repo
-is the one that executes `predict.py`, and it's the one that ends up
-holding real, absolute weight values. This repo (`weight-predict`) is
-public and safe to fork precisely because it never touches real data —
-it's the math, not the data.
+A pure algorithm library for weight-trend prediction, driven by a 7-day
+rolling average, a linear trend, and menstrual-cycle-phase correction.
 
-## How to use this library
+**This repo never runs, holds no data, and produces no output of its
+own.** It has no `.github/workflows`, no scheduled jobs, no CI, and no
+committed output file — the only thing here is importable Python logic,
+meant to be consumed by a separate, private repository that owns the
+actual data.
 
-From your own private data repo, import `predict` (either by installing
-this repo as a dependency, adding it as a git submodule, or vendoring
-the two files directly — any of those works, since it's just plain
-Python with no framework assumptions) and call `run()` with the path to
-your own CSV:
+## Table of contents
+
+- [Design principles](#design-principles)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [API reference](#api-reference)
+- [Output schema](#output-schema)
+- [Branches](#branches)
+- [Repository layout](#repository-layout)
+- [Contributing](#contributing)
+- [License](#license)
+
+## Design principles
+
+| Principle | What it means here |
+|---|---|
+| **No execution** | No workflow, cron job, or entry point runs this code automatically. It is called, never scheduled. |
+| **No data** | No CSV, no history file, no sample data ships in this repo. |
+| **No hardcoded paths** | Every function takes its inputs as arguments. Nothing defaults to a file location. |
+| **No forced side effects** | `predict.py` never reads or writes a file except the CSV path it's explicitly given. Persisting output is entirely the caller's job. |
+| **No forced normalization** | Output is real kilograms. Normalizing is opt-in (see [`normalize.py`](normalize.py)), not automatic. |
+
+The intended split of responsibilities:
+
+```
+┌─────────────────────────┐        ┌──────────────────────────────┐
+│  weight-predict (this)  │        │  your private data repo       │
+│  public, no data         │  import │  e.g. "weight-data"           │
+│                          │ ──────▶ │  owns raw/weight_log.csv      │
+│  predict.py, normalize.py│         │  calls run(), persists output │
+└─────────────────────────┘        └──────────────────────────────┘
+```
+
+## Installation
+
+No package is published; consume this repo directly, e.g. as a git
+submodule or a vendored copy inside your own private data repo:
+
+```bash
+git submodule add https://github.com/<owner>/weight-predict.git vendor/weight-predict
+pip install -r vendor/weight-predict/requirements.txt
+```
+
+Requirements:
+
+| Package | Version |
+|---|---|
+| Python | 3.9+ |
+| pandas | >=2.0 |
+| numpy | >=1.24 |
+
+## Quick start
 
 ```python
 from predict import run
@@ -37,11 +82,59 @@ history = run(csv_path="raw/weight_log.csv", existing_history=existing)
 json.dump(history, open("history.json", "w"), indent=2)
 ```
 
-Your `weight_log.csv` needs these columns: `date, time_of_day,
-weight_kg, cycle_day, note`.
+Your `weight_log.csv` needs these columns:
 
-`run()` returns a plain dict — **all weight values are real kilograms**,
-not normalized:
+| Column | Type | Notes |
+|---|---|---|
+| `date` | `YYYY-MM-DD` | One or more rows per date |
+| `time_of_day` | string | e.g. `AM` / `PM` — averaged per date |
+| `weight_kg` | float | Required |
+| `cycle_day` | int, optional | Enables cycle-phase correction if present |
+| `note` | string, optional | Not used by the algorithm |
+
+## API reference
+
+The public entry point is `run()`. Everything else in `predict.py` is a
+composable pure function you can call independently if you want finer
+control (e.g. to inspect the fitted trend or phase corrections directly).
+
+### `run(csv_path, existing_history=None) -> dict`
+
+Computes today's actual weight and a 7-day forecast, in real kg, upserted
+into `existing_history` by date.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `csv_path` | `str` | Path to a `weight_log.csv`. Required — never defaulted. |
+| `existing_history` | `dict \| None` | A previously returned history dict to merge into, or `None` to start fresh. |
+
+Returns a `dict` — see [Output schema](#output-schema).
+
+### Supporting functions
+
+| Function | Signature | Purpose |
+|---|---|---|
+| `load_weight_log` | `(csv_path: str) -> pd.DataFrame` | Parse and clean the raw CSV |
+| `compute_daily_average` | `(df: pd.DataFrame) -> pd.Series` | Average AM/PM entries into one value per date |
+| `compute_daily_cycle_day` | `(df: pd.DataFrame) -> pd.Series` | One `cycle_day` per date |
+| `compute_rolling_average` | `(daily: pd.Series, window: int = 7) -> pd.Series` | 7-day rolling average |
+| `compute_trend` | `(rolling: pd.Series) -> tuple[float, float]` | Linear regression → `(slope, intercept)` in kg/day |
+| `infer_cycle_length` | `(cycle_days: pd.Series) -> int` | Estimate cycle length in days |
+| `get_cycle_phase` | `(cycle_day: float, cycle_length: int = 28) -> str` | Map a cycle day to `menstrual` / `follicular` / `ovulation` / `luteal` |
+| `compute_phase_corrections` | `(rolling, cycle_by_date, slope, intercept, cycle_length) -> dict[str, float]` | Average trend residual per phase, in kg |
+| `estimate_future_cycle_days` | `(last_cycle_day, horizon, cycle_length) -> list[int]` | Project future cycle days |
+| `build_forecast` | `(baseline_actual, slope, horizon, phase_corrections, today_phase, future_phases) -> tuple[list[float], bool]` | 7-day forecast in kg, cycle-adjusted if data allows |
+| `compute_confidence_label` | `(num_days: int) -> str` | Human-readable data-volume indicator |
+| `upsert_by_date` | `(entries: list[dict], new_entry: dict) -> list[dict]` | Replace same-date entry, append otherwise, leave all others untouched |
+
+### `normalize.normalize(value, baseline) -> float`
+
+Optional. `result = (value - baseline) / baseline`. Not called by
+`predict.py` automatically — apply it yourself on top of `run()`'s
+output if your downstream consumer should see relative values instead
+of absolute kg (e.g. a public-facing blog).
+
+## Output schema
 
 ```jsonc
 {
@@ -62,17 +155,13 @@ not normalized:
 }
 ```
 
-Repeated calls upsert by date: the same date's entry is recomputed and
-overwritten, every other date is left untouched — so `dailyActual` and
-`predictions` can be accumulated into a running history across many runs
-without losing older entries. This library never reads or writes that
-history file itself; loading and persisting it is entirely your caller's
+All weight values are real kilograms — nothing is normalized. Repeated
+calls to `run()` upsert by date: the same date's entry is recomputed and
+overwritten, every other date is left untouched, so `dailyActual` and
+`predictions` accumulate into a running history across many runs without
+losing older entries. `predict.py` never reads or writes this file
+itself; loading and persisting it is entirely the caller's
 responsibility.
-
-If you'd rather store relative/normalized values instead of absolute
-kg (e.g. because your own downstream consumer, like a blog, shouldn't
-see real numbers), apply `normalize.normalize(value, baseline)` yourself
-on top of `run()`'s output — it's not called automatically.
 
 ## Branches
 
@@ -87,10 +176,29 @@ on top of `run()`'s output — it's not called automatically.
   calling convention as `main` so a caller can switch branches without
   changing how it invokes this library.
 
-## Files
+## Repository layout
 
 | File | Purpose |
 |---|---|
 | `predict.py` | Core prediction logic — pure functions, no I/O side effects, no hardcoded paths |
 | `normalize.py` | Optional relative-value formula, not called by `predict.py` automatically |
 | `requirements.txt` | Python dependencies |
+| `LICENSE` | GPL-3.0 |
+
+## Contributing
+
+Issues and pull requests are welcome. Since this repo has no data and no
+execution surface, the fastest way to validate a change locally is the
+built-in manual test harness:
+
+```bash
+python predict.py path/to/weight_log.csv [path/to/existing_history.json]
+```
+
+This prints the resulting history dict as JSON to stdout — it never
+writes a file and isn't wired into any CI.
+
+## License
+
+[GPL-3.0](LICENSE) — this is copyleft: forks and derivative works must
+also be released under GPL-3.0 with source available.
