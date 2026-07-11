@@ -30,13 +30,28 @@ CYCLE_PHASES = [
     ("luteal", 17, DEFAULT_CYCLE_LENGTH_DAYS),
 ]
 
+_TRUE_VALUES = {"true", "1", "yes", "y", "t"}
+
+
+def _parse_bool_column(series: pd.Series) -> pd.Series:
+    """Parse true/false, 1/0, or blank values into booleans (blank -> False)."""
+
+    def parse_one(value):
+        if pd.isna(value):
+            return False
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in _TRUE_VALUES
+
+    return series.map(parse_one)
+
 
 def load_weight_log(csv_path: str) -> pd.DataFrame:
-    """Read a weight_log.csv (date, time_of_day, weight_kg, cycle_day, note)."""
+    """Read a weight_log.csv (date, time_of_day, weight_kg, is_period, note)."""
     df = pd.read_csv(csv_path)
     df["date"] = pd.to_datetime(df["date"]).dt.date
     df["weight_kg"] = pd.to_numeric(df["weight_kg"], errors="coerce")
-    df["cycle_day"] = pd.to_numeric(df["cycle_day"], errors="coerce")
+    df["is_period"] = _parse_bool_column(df["is_period"])
     df = df.dropna(subset=["weight_kg"])
     return df
 
@@ -47,10 +62,9 @@ def compute_daily_average(df: pd.DataFrame) -> pd.Series:
     return daily
 
 
-def compute_daily_cycle_day(df: pd.DataFrame) -> pd.Series:
-    """One cycle_day per date (first non-null value recorded that day)."""
-    cycle = df.dropna(subset=["cycle_day"]).groupby("date")["cycle_day"].first()
-    return cycle.sort_index()
+def compute_daily_period_flag(df: pd.DataFrame) -> pd.Series:
+    """One is_period boolean per date (True if any entry that date is flagged)."""
+    return df.groupby("date")["is_period"].any().sort_index()
 
 
 def compute_rolling_average(daily: pd.Series, window: int = ROLLING_WINDOW_DAYS) -> pd.Series:
@@ -70,10 +84,59 @@ def compute_trend(rolling: pd.Series) -> tuple[float, float]:
     return float(slope), float(intercept)
 
 
-def infer_cycle_length(cycle_days: pd.Series) -> int:
-    if cycle_days.empty:
-        return DEFAULT_CYCLE_LENGTH_DAYS
-    return max(DEFAULT_CYCLE_LENGTH_DAYS, int(cycle_days.max()))
+def infer_cycle_day_from_period_flags(period_flags: pd.Series) -> pd.Series:
+    """Infer each date's cycle day (1-indexed) from a date-sorted series of
+    is_period booleans.
+
+    A period start is any date where is_period is True and the previous
+    date's is_period was False (the first date counts as a period start if
+    it is already True, since there's no earlier data to say otherwise).
+    From a period start, cycle_day counts up (1, 2, 3, ...) every
+    subsequent date until the next period start resets it back to 1.
+
+    Dates before the first detected period start have no defined cycle
+    day and are returned as NaN — callers must handle missing values
+    rather than assuming every date has one.
+    """
+    period_flags = period_flags.sort_index()
+    cycle_days = pd.Series(index=period_flags.index, dtype=float)
+
+    previous_flag = False
+    current_cycle_day: Optional[int] = None  # None until the first period start is seen
+
+    for date, is_period in period_flags.items():
+        is_period = bool(is_period)
+        if is_period and not previous_flag:
+            current_cycle_day = 1
+        elif current_cycle_day is not None:
+            current_cycle_day += 1
+        # else: still before the first period start -> stays None -> NaN
+
+        cycle_days.loc[date] = current_cycle_day if current_cycle_day is not None else np.nan
+        previous_flag = is_period
+
+    return cycle_days
+
+
+def infer_cycle_length(period_start_dates: list) -> dict:
+    """Estimate cycle length (in days) from consecutive period start dates.
+
+    Needs at least two detected period starts to compute one interval.
+    With zero or one detected starts, falls back to
+    DEFAULT_CYCLE_LENGTH_DAYS and flags the result as estimated rather
+    than actually inferred from data. With three or more starts (two or
+    more intervals), returns the average interval length, rounded to the
+    nearest day.
+
+    Returns {"cycle_length_days": int, "is_estimated": bool}.
+    """
+    if len(period_start_dates) < 2:
+        return {"cycle_length_days": DEFAULT_CYCLE_LENGTH_DAYS, "is_estimated": True}
+
+    sorted_starts = sorted(period_start_dates)
+    intervals = [(sorted_starts[i + 1] - sorted_starts[i]).days for i in range(len(sorted_starts) - 1)]
+    average_length = round(sum(intervals) / len(intervals))
+    return {"cycle_length_days": average_length, "is_estimated": False}
 
 
 def get_cycle_phase(cycle_day: float, cycle_length: int = DEFAULT_CYCLE_LENGTH_DAYS) -> str:
@@ -100,7 +163,9 @@ def compute_phase_corrections(
 
     A positive value means that phase historically runs above the trend
     line (e.g. luteal-phase water retention); a negative value means it
-    runs below.
+    runs below. Dates with no defined cycle day (NaN — before the first
+    detected period start) are skipped and don't contribute to any
+    phase's average.
     """
     dates = list(rolling.index)
     residuals_by_phase: dict[str, list[float]] = {}
@@ -108,6 +173,8 @@ def compute_phase_corrections(
         if date not in cycle_by_date.index:
             continue
         cycle_day = cycle_by_date.loc[date]
+        if pd.isna(cycle_day):
+            continue
         phase = get_cycle_phase(cycle_day, cycle_length)
         trend_value = slope * i + intercept
         residual = rolling.iloc[i] - trend_value
@@ -201,7 +268,7 @@ def run(csv_path: str, existing_history: Optional[dict] = None) -> dict:
         raise ValueError(f"No usable rows found in {csv_path}")
 
     daily = compute_daily_average(df)
-    cycle_by_date = compute_daily_cycle_day(df)
+    period_flags = compute_daily_period_flag(df)
     rolling = compute_rolling_average(daily)
 
     slope, intercept = compute_trend(rolling)
@@ -210,14 +277,18 @@ def run(csv_path: str, existing_history: Optional[dict] = None) -> dict:
     baseline = float(rolling.iloc[-1])
     today_actual = float(daily.iloc[-1])
 
-    cycle_length = infer_cycle_length(cycle_by_date)
+    cycle_by_date = infer_cycle_day_from_period_flags(period_flags)
+    period_start_dates = [date for date, cycle_day in cycle_by_date.items() if cycle_day == 1]
+    cycle_length = infer_cycle_length(period_start_dates)["cycle_length_days"]
+
     phase_corrections: dict[str, float] = {}
     today_phase = None
     future_phases = None
 
-    if not cycle_by_date.empty and today_date in cycle_by_date.index:
+    today_cycle_day = cycle_by_date.loc[today_date] if today_date in cycle_by_date.index else float("nan")
+
+    if pd.notna(today_cycle_day):
         phase_corrections = compute_phase_corrections(rolling, cycle_by_date, slope, intercept, cycle_length)
-        today_cycle_day = float(cycle_by_date.loc[today_date])
         today_phase = get_cycle_phase(today_cycle_day, cycle_length)
         future_phases = [
             get_cycle_phase(d, cycle_length)

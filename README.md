@@ -89,7 +89,7 @@ Your `weight_log.csv` needs these columns:
 | `date` | `YYYY-MM-DD` | One or more rows per date |
 | `time_of_day` | string | e.g. `AM` / `PM` — averaged per date |
 | `weight_kg` | float | Required |
-| `cycle_day` | int, optional | Enables cycle-phase correction if present |
+| `is_period` | bool, optional | true on days of menstruation; enables cycle-length inference and phase correction |
 | `note` | string, optional | Not used by the algorithm |
 
 ## API reference
@@ -116,12 +116,13 @@ Returns a `dict` — see [Output schema](#output-schema).
 |---|---|---|
 | `load_weight_log` | `(csv_path: str) -> pd.DataFrame` | Parse and clean the raw CSV |
 | `compute_daily_average` | `(df: pd.DataFrame) -> pd.Series` | Average AM/PM entries into one value per date |
-| `compute_daily_cycle_day` | `(df: pd.DataFrame) -> pd.Series` | One `cycle_day` per date |
+| `compute_daily_period_flag` | `(df: pd.DataFrame) -> pd.Series` | One `is_period` boolean per date (true if any entry that date is flagged) |
 | `compute_rolling_average` | `(daily: pd.Series, window: int = 7) -> pd.Series` | 7-day rolling average |
 | `compute_trend` | `(rolling: pd.Series) -> tuple[float, float]` | Linear regression → `(slope, intercept)` in kg/day |
-| `infer_cycle_length` | `(cycle_days: pd.Series) -> int` | Estimate cycle length in days |
+| `infer_cycle_day_from_period_flags` | `(period_flags: pd.Series) -> pd.Series` | Reconstruct each date's cycle day from `is_period` flags (day 1 = a False→True transition, counts up until the next one; `NaN` before the first detected period) |
+| `infer_cycle_length` | `(period_start_dates: list) -> dict` | Average interval between detected period starts → `{"cycle_length_days": int, "is_estimated": bool}`. `is_estimated: true` (falls back to `DEFAULT_CYCLE_LENGTH_DAYS` = 28) when fewer than 2 period starts have been detected. |
 | `get_cycle_phase` | `(cycle_day: float, cycle_length: int = 28) -> str` | Map a cycle day to `menstrual` / `follicular` / `ovulation` / `luteal` |
-| `compute_phase_corrections` | `(rolling, cycle_by_date, slope, intercept, cycle_length) -> dict[str, float]` | Average trend residual per phase, in kg |
+| `compute_phase_corrections` | `(rolling, cycle_by_date, slope, intercept, cycle_length) -> dict[str, float]` | Average trend residual per phase, in kg. Skips any date whose cycle day is `NaN`. |
 | `estimate_future_cycle_days` | `(last_cycle_day, horizon, cycle_length) -> list[int]` | Project future cycle days |
 | `build_forecast` | `(baseline_actual, slope, horizon, phase_corrections, today_phase, future_phases) -> tuple[list[float], bool]` | 7-day forecast in kg, cycle-adjusted if data allows |
 | `compute_confidence_label` | `(num_days: int) -> str` | Human-readable data-volume indicator |
@@ -201,9 +202,6 @@ By submitting a pull request to this repository, you agree that your
 contribution is licensed under the same terms as this repository (MIT),
 and may be used, modified, and redistributed — including in commercial
 contexts — by the repository owner or anyone else, under those terms.
-
-> 提交 PR 即代表你同意,你貢獻的程式碼採用與本 repo 相同的授權條款(MIT),
-> 可被 repo 擁有者或任何人依照 MIT 條款使用、修改、再散布,包括商業用途。
 
 Issues and pull requests are welcome. Since this repo has no data and no
 execution surface, the fastest way to validate a change locally is the
