@@ -1,6 +1,6 @@
 # weight-predict
 
-Algorithm-only repository for a personal weight-trend prediction project.
+Algorithm for a personal weight-trend prediction project.
 
 **This repo contains no personal data.** It reads a raw weight log from a
 separate private repository at workflow run time, computes a trend
