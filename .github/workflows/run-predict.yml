@@ -1,0 +1,57 @@
+name: Run weight prediction
+
+on:
+  repository_dispatch:
+    types: [data-updated]
+  schedule:
+    # 23:00 Asia/Taipei (UTC+8) == 15:00 UTC
+    - cron: "0 15 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  predict:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout weight-predict (this repo)
+        uses: actions/checkout@v4
+        with:
+          path: weight-predict
+
+      - name: Checkout weight-data (private, read-only)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/weight-data
+          token: ${{ secrets.DATA_REPO_PAT }}
+          path: weight-data
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        working-directory: weight-predict
+        run: pip install -r requirements.txt
+
+      - name: Run predict.py
+        working-directory: weight-predict
+        env:
+          WEIGHT_LOG_CSV: ${{ github.workspace }}/weight-data/raw/weight_log.csv
+          HISTORY_JSON_PATH: output/history.json
+        run: python predict.py
+
+      - name: Commit and push history.json
+        working-directory: weight-predict
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add output/history.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "Update prediction history ($(date -u +%Y-%m-%d))"
+            git push origin HEAD:main
+          fi
