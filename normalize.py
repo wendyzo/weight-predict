@@ -1,9 +1,11 @@
-"""Shared normalization logic.
+"""Optional normalization utility.
 
-Both the `main` (statistical) branch and the future `ml` branch import this
-module so that every consumer of history.json can rely on a single,
-consistent definition of "normalized value" regardless of which branch
-produced the output.
+predict.py's `run()` returns real kilogram values and does not call this
+module. If a caller wants relative/normalized values instead (e.g. to
+avoid persisting absolute weight), it can apply `normalize()` itself on
+top of predict.py's output. Both the `main` (statistical) branch and the
+future `ml` branch expose the same function here, so anyone who does
+choose to normalize gets an identical formula regardless of branch.
 """
 
 
@@ -11,10 +13,6 @@ def normalize(value: float, baseline: float) -> float:
     """Return the relative change of `value` from `baseline`.
 
     result = (value - baseline) / baseline
-
-    This is the only normalization primitive the project uses. No branch
-    should ever output an absolute weight value; every number that leaves
-    predict.py must be passed through this function first.
     """
     if baseline == 0:
         raise ValueError("baseline must be non-zero")

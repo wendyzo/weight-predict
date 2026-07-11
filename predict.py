@@ -1,29 +1,26 @@
-"""Statistical weight-trend predictor.
+"""Statistical weight-trend prediction — a pure function library.
 
-Reads a raw weight log (date, time_of_day, weight_kg, cycle_day, note),
-fits a linear trend on a 7-day rolling average, optionally corrects that
-trend for menstrual-cycle phase, and writes a 7-day forecast into
-output/history.json.
+This module never runs on its own and never writes anything to disk. It is
+meant to be imported by a separate, private repository that owns the raw
+weight_log.csv and the resulting history.json — see README.md ("How to use
+this library") for the calling convention.
 
-No absolute weight value is ever written to output. Every value that
-reaches history.json has already been passed through normalize.normalize().
+Every value this module returns is a real weight in kilograms (or a kg
+delta). Nothing here is normalized; normalize.py is a separate, optional
+utility a caller may apply on top of these results if it wants relative
+values instead.
 """
 
 from __future__ import annotations
 
-import json
-import os
-from datetime import datetime, timedelta
+from typing import Optional
 
 import numpy as np
 import pandas as pd
 
-from normalize import normalize
-
 ROLLING_WINDOW_DAYS = 7
 FORECAST_HORIZON_DAYS = 7
 DEFAULT_CYCLE_LENGTH_DAYS = 28
-MIN_DAYS_FOR_READY = ROLLING_WINDOW_DAYS
 
 # Standard cycle-phase day ranges (1-indexed, inclusive) for a ~28-day cycle.
 CYCLE_PHASES = [
@@ -35,6 +32,7 @@ CYCLE_PHASES = [
 
 
 def load_weight_log(csv_path: str) -> pd.DataFrame:
+    """Read a weight_log.csv (date, time_of_day, weight_kg, cycle_day, note)."""
     df = pd.read_csv(csv_path)
     df["date"] = pd.to_datetime(df["date"]).dt.date
     df["weight_kg"] = pd.to_numeric(df["weight_kg"], errors="coerce")
@@ -62,7 +60,7 @@ def compute_rolling_average(daily: pd.Series, window: int = ROLLING_WINDOW_DAYS)
 def compute_trend(rolling: pd.Series) -> tuple[float, float]:
     """Linear regression of rolling average against day index.
 
-    Returns (slope, intercept) where slope is the per-day change.
+    Returns (slope, intercept) where slope is the per-day change in kg.
     """
     x = np.arange(len(rolling), dtype=float)
     y = rolling.to_numpy(dtype=float)
@@ -98,7 +96,7 @@ def compute_phase_corrections(
     intercept: float,
     cycle_length: int,
 ) -> dict[str, float]:
-    """Average residual (actual - trend) grouped by cycle phase.
+    """Average residual (actual - trend), in kg, grouped by cycle phase.
 
     A positive value means that phase historically runs above the trend
     line (e.g. luteal-phase water retention); a negative value means it
@@ -127,10 +125,10 @@ def build_forecast(
     slope: float,
     horizon: int,
     phase_corrections: dict[str, float],
-    today_phase: str | None,
-    future_phases: list[str] | None,
+    today_phase: Optional[str],
+    future_phases: Optional[list[str]],
 ) -> tuple[list[float], bool]:
-    """Return (forecast values in kg-equivalent trend units, cycle_adjusted)."""
+    """Return (forecast values in kg, cycle_adjusted)."""
     cycle_adjusted = bool(phase_corrections) and today_phase is not None and future_phases is not None
     today_correction = phase_corrections.get(today_phase, 0.0) if cycle_adjusted else 0.0
 
@@ -152,19 +150,6 @@ def compute_confidence_label(num_days: int) -> str:
     return f"{weeks} weeks of data"
 
 
-def load_history(path: str) -> dict:
-    if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {
-        "method": "statistical",
-        "status": "collecting",
-        "dailyActual": [],
-        "predictions": [],
-        "last_updated": None,
-    }
-
-
 def upsert_by_date(entries: list[dict], new_entry: dict) -> list[dict]:
     """Replace the entry with the same date, or append if it's a new date.
 
@@ -180,14 +165,24 @@ def upsert_by_date(entries: list[dict], new_entry: dict) -> list[dict]:
     return entries
 
 
-def save_history(path: str, history: dict) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(history, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+def run(csv_path: str, existing_history: Optional[dict] = None) -> dict:
+    """Compute today's actual weight and a 7-day forecast, in real kg.
 
+    Args:
+        csv_path: path to a weight_log.csv, supplied by the caller. Never
+            defaulted or hardcoded here.
+        existing_history: an already-loaded history dict to merge the new
+            entry into (same date overwritten, other dates untouched), or
+            None to start a fresh one. This function never reads or writes
+            any file itself — loading and persisting existing_history is
+            entirely the caller's responsibility.
 
-def run(csv_path: str, history_path: str) -> None:
+    Returns:
+        A dict: {"method", "dailyActual", "predictions", "last_updated"}.
+        All weight values are real kilograms (or kg deltas). Nothing is
+        normalized. Apply normalize.normalize() yourself if you want
+        relative values instead.
+    """
     df = load_weight_log(csv_path)
     if df.empty:
         raise ValueError(f"No usable rows found in {csv_path}")
@@ -220,40 +215,50 @@ def run(csv_path: str, history_path: str) -> None:
         baseline, slope, FORECAST_HORIZON_DAYS, phase_corrections, today_phase, future_phases
     )
 
-    normalized_today_actual = normalize(today_actual, baseline)
-    normalized_forecast = [normalize(v, baseline) for v in forecast_values]
-
     confidence = compute_confidence_label(len(daily))
 
-    history = load_history(history_path)
+    history = existing_history or {
+        "method": "statistical",
+        "dailyActual": [],
+        "predictions": [],
+        "last_updated": None,
+    }
     history["method"] = "statistical"
 
     date_str = today_date.isoformat() if hasattr(today_date, "isoformat") else str(today_date)
 
     history["dailyActual"] = upsert_by_date(
         history["dailyActual"],
-        {"date": date_str, "normalized_value": round(normalized_today_actual, 6)},
+        {"date": date_str, "weight_kg": round(today_actual, 3)},
     )
     history["predictions"] = upsert_by_date(
         history["predictions"],
         {
             "date": date_str,
-            "forecast": [round(v, 6) for v in normalized_forecast],
+            "forecast_kg": [round(v, 3) for v in forecast_values],
             "cycle_adjusted": cycle_adjusted,
             "confidence": confidence,
         },
     )
-    history["status"] = "ready" if len(history["dailyActual"]) >= MIN_DAYS_FOR_READY else "collecting"
     history["last_updated"] = date_str
 
-    save_history(history_path, history)
-
-
-def main() -> None:
-    csv_path = os.environ.get("WEIGHT_LOG_CSV", "../weight-data/raw/weight_log.csv")
-    history_path = os.environ.get("HISTORY_JSON_PATH", "output/history.json")
-    run(csv_path, history_path)
+    return history
 
 
 if __name__ == "__main__":
-    main()
+    # Manual test harness only — never writes a file, never runs in CI.
+    # Usage: python predict.py path/to/weight_log.csv [path/to/existing_history.json]
+    import json
+    import sys
+
+    if len(sys.argv) < 2:
+        print("Usage: python predict.py <weight_log.csv> [existing_history.json]", file=sys.stderr)
+        raise SystemExit(1)
+
+    csv_arg = sys.argv[1]
+    existing_arg = None
+    if len(sys.argv) > 2:
+        with open(sys.argv[2], "r", encoding="utf-8") as f:
+            existing_arg = json.load(f)
+
+    print(json.dumps(run(csv_arg, existing_arg), indent=2, ensure_ascii=False))
