@@ -1,6 +1,6 @@
 # weight-predict
 
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](requirements.txt)
 [![No I/O](https://img.shields.io/badge/side--effects-none-brightgreen.svg)](#design-principles)
 
@@ -183,7 +183,7 @@ responsibility.
 | `predict.py` | Core prediction logic — pure functions, no I/O side effects, no hardcoded paths |
 | `normalize.py` | Optional relative-value formula, not called by `predict.py` automatically |
 | `requirements.txt` | Python dependencies |
-| `LICENSE` | GPL-3.0 |
+| `LICENSE` | MIT |
 
 ## Contributing
 
@@ -200,5 +200,6 @@ writes a file and isn't wired into any CI.
 
 ## License
 
-[GPL-3.0](LICENSE) — this is copyleft: forks and derivative works must
-also be released under GPL-3.0 with source available.
+[MIT](LICENSE) — permissive: fork, modify, and redistribute freely,
+including in closed-source projects, as long as the copyright notice is
+kept.
