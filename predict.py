@@ -23,6 +23,7 @@ from normalize import normalize
 ROLLING_WINDOW_DAYS = 7
 FORECAST_HORIZON_DAYS = 7
 DEFAULT_CYCLE_LENGTH_DAYS = 28
+MIN_DAYS_FOR_READY = ROLLING_WINDOW_DAYS
 
 # Standard cycle-phase day ranges (1-indexed, inclusive) for a ~28-day cycle.
 CYCLE_PHASES = [
@@ -155,7 +156,13 @@ def load_history(path: str) -> dict:
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
-    return {"method": "statistical", "dailyActual": [], "predictions": [], "last_updated": None}
+    return {
+        "method": "statistical",
+        "status": "collecting",
+        "dailyActual": [],
+        "predictions": [],
+        "last_updated": None,
+    }
 
 
 def upsert_by_date(entries: list[dict], new_entry: dict) -> list[dict]:
@@ -236,6 +243,7 @@ def run(csv_path: str, history_path: str) -> None:
             "confidence": confidence,
         },
     )
+    history["status"] = "ready" if len(history["dailyActual"]) >= MIN_DAYS_FOR_READY else "collecting"
     history["last_updated"] = date_str
 
     save_history(history_path, history)

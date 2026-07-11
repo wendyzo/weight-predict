@@ -15,7 +15,16 @@ here — see [Privacy model](#privacy-model) below.
    cycle_day, note`.
 2. `.github/workflows/run-predict.yml` checks that repo out at runtime
    using a read-only, fine-grained PAT (`DATA_REPO_PAT` secret), so the
-   raw data never lives in this repo's git history.
+   raw data never lives in this repo's git history. This workflow only
+   *receives* the trigger — `weight-data` is responsible for firing the
+   `repository_dispatch` (`data-updated`) event on push, via its own
+   workflow and its own PAT with dispatch permission on this repo. That
+   workflow and secret live in `weight-data`, not here.
+   > **Assumption:** the checkout step targets
+   > `${{ github.repository_owner }}/weight-data` — i.e. it assumes the
+   > `weight-data` repo has the *same owner* as this repo. If you ever
+   > move either repo to a different account/org, update the
+   > `repository:` field in `run-predict.yml` accordingly.
 3. `predict.py`:
    - averages AM/PM entries into one daily weight, then computes a 7-day
      rolling average
@@ -53,6 +62,7 @@ query "what prediction did we make on any past day."
 ```jsonc
 {
   "method": "statistical",       // "statistical" (main) or "ml" (ml branch)
+  "status": "ready",             // "collecting" | "ready" — see below
   "dailyActual": [
     { "date": "2026-07-05", "normalized_value": 0.02 }
     // normalized_value = normalize(that day's actual daily average, that day's rolling-average baseline)
@@ -70,6 +80,14 @@ query "what prediction did we make on any past day."
   "last_updated": "2026-07-05"
 }
 ```
+
+`status` is `"collecting"` while `dailyActual.length` is below one rolling
+window (7 days) — the trend line isn't meaningful yet. It flips to
+`"ready"` once there's enough history. **Consumers (e.g. the blog)
+should branch on `status`, not on array length or emptiness** — render a
+quiet "collecting data" state while `status: "collecting"`, and only
+mount the chart once `status: "ready"`. Don't try to render a line chart
+against 0-6 data points.
 
 ### For forkers
 
