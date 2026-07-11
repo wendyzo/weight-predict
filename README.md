@@ -125,6 +125,7 @@ Returns a `dict` — see [Output schema](#output-schema).
 | `estimate_future_cycle_days` | `(last_cycle_day, horizon, cycle_length) -> list[int]` | Project future cycle days |
 | `build_forecast` | `(baseline_actual, slope, horizon, phase_corrections, today_phase, future_phases) -> tuple[list[float], bool]` | 7-day forecast in kg, cycle-adjusted if data allows |
 | `compute_confidence_label` | `(num_days: int) -> str` | Human-readable data-volume indicator |
+| `compute_status` | `(num_days: int) -> str` | `"collecting"` below one rolling window of days, `"ready"` at or above it |
 | `upsert_by_date` | `(entries: list[dict], new_entry: dict) -> list[dict]` | Replace same-date entry, append otherwise, leave all others untouched |
 
 ### `normalize.normalize(value, baseline) -> float`
@@ -139,6 +140,7 @@ of absolute kg (e.g. a public-facing blog).
 ```jsonc
 {
   "method": "statistical",
+  "status": "ready",              // "collecting" | "ready" — see below
   "dailyActual": [
     { "date": "2026-07-05", "weight_kg": 54.82 }
   ],
@@ -163,6 +165,14 @@ losing older entries. `predict.py` never reads or writes this file
 itself; loading and persisting it is entirely the caller's
 responsibility.
 
+`status` is the one exception to upsert semantics — it's recomputed from
+scratch on every call (`"collecting"` below `ROLLING_WINDOW_DAYS`
+entries in `dailyActual`, `"ready"` at or above it) and always reflects
+current state, not a merged history. **Consumers should branch on
+`status`, not on `dailyActual.length` or emptiness** — render a
+"collecting data" progress state while `status: "collecting"`, and only
+switch to the 7-day forecast chart once `status: "ready"`.
+
 ## Branches
 
 - **`main`** — statistical method. Rolling average + linear regression +
@@ -186,6 +196,14 @@ responsibility.
 | `LICENSE` | MIT |
 
 ## Contributing
+
+By submitting a pull request to this repository, you agree that your
+contribution is licensed under the same terms as this repository (MIT),
+and may be used, modified, and redistributed — including in commercial
+contexts — by the repository owner or anyone else, under those terms.
+
+> 提交 PR 即代表你同意,你貢獻的程式碼採用與本 repo 相同的授權條款(MIT),
+> 可被 repo 擁有者或任何人依照 MIT 條款使用、修改、再散布,包括商業用途。
 
 Issues and pull requests are welcome. Since this repo has no data and no
 execution surface, the fastest way to validate a change locally is the

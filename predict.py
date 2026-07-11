@@ -150,6 +150,16 @@ def compute_confidence_label(num_days: int) -> str:
     return f"{weeks} weeks of data"
 
 
+def compute_status(num_days: int) -> str:
+    """"collecting" until there's at least one full rolling window of days.
+
+    Below ROLLING_WINDOW_DAYS entries, the rolling average (and therefore
+    the trend line) isn't meaningful yet. Callers should use this instead
+    of inferring readiness from array length themselves.
+    """
+    return "ready" if num_days >= ROLLING_WINDOW_DAYS else "collecting"
+
+
 def upsert_by_date(entries: list[dict], new_entry: dict) -> list[dict]:
     """Replace the entry with the same date, or append if it's a new date.
 
@@ -178,10 +188,13 @@ def run(csv_path: str, existing_history: Optional[dict] = None) -> dict:
             entirely the caller's responsibility.
 
     Returns:
-        A dict: {"method", "dailyActual", "predictions", "last_updated"}.
-        All weight values are real kilograms (or kg deltas). Nothing is
-        normalized. Apply normalize.normalize() yourself if you want
-        relative values instead.
+        A dict: {"method", "status", "dailyActual", "predictions",
+        "last_updated"}. All weight values are real kilograms (or kg
+        deltas). Nothing is normalized. Apply normalize.normalize()
+        yourself if you want relative values instead. Unlike dailyActual
+        /predictions (upserted by date), "status" is recomputed fresh on
+        every call from the current dailyActual length — it is not
+        merged or preserved from existing_history.
     """
     df = load_weight_log(csv_path)
     if df.empty:
@@ -219,6 +232,7 @@ def run(csv_path: str, existing_history: Optional[dict] = None) -> dict:
 
     history = existing_history or {
         "method": "statistical",
+        "status": "collecting",
         "dailyActual": [],
         "predictions": [],
         "last_updated": None,
@@ -240,6 +254,7 @@ def run(csv_path: str, existing_history: Optional[dict] = None) -> dict:
             "confidence": confidence,
         },
     )
+    history["status"] = compute_status(len(history["dailyActual"]))
     history["last_updated"] = date_str
 
     return history
